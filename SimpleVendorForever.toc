@@ -2,6 +2,6 @@
 ## Interface: 16001
 ## Title: Simple Vendor Forever
 ## Notes: Sells grey items and repairs gear at vendors.
-## Version: 1.0.1
+## Version: 1.0.2
 
 SimpleVendorForever.lua
