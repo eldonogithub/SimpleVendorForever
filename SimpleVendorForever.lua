@@ -30,7 +30,13 @@ vendor:SetScript("OnEvent", function(_, event)
         if CanMerchantRepair() then
             local cost, canRepair = GetRepairAllCost()
             if canRepair and cost > 0 and GetMoney() >= cost then
+                local moneyBeforeRepair = GetMoney()
                 RepairAllItems()
+                C_Timer.After(0.2, function()
+                    if moneyBeforeRepair - GetMoney() >= cost then
+                        print("|cff33ff99Simple Vendor Forever:|r Repaired for " .. GetCoinTextureString(cost) .. ".")
+                    end
+                end)
             end
         end
     end)
