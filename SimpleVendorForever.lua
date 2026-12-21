@@ -17,8 +17,13 @@ local function FormatMoney(amount)
     return string.format("%dc", copper)
 end
 
-local function Report(sold, proceeds, repairs)
+local function Report(sold, proceeds, repairs, repairAvailable)
     if sold == 0 and repairs == 0 then return end
+    if not repairAvailable then
+        print("|cff33ff99Simple Vendor Forever:|r Sold " .. sold .. " items for " ..
+            FormatMoney(proceeds) .. ".")
+        return
+    end
     local profit = proceeds - repairs
     print("|cff33ff99Simple Vendor Forever:|r Sold " .. sold .. " items for " ..
         FormatMoney(proceeds) .. ", repaired gear cost " ..
@@ -27,6 +32,7 @@ local function Report(sold, proceeds, repairs)
 end
 
 local function SellJunk(opened)
+    local repairAvailable = CanMerchantRepair()
     local items = {}
     for bag = 0, NUM_BAG_SLOTS or 4 do
         for slot = 1, C_Container.GetContainerNumSlots(bag) do
@@ -47,12 +53,12 @@ local function SellJunk(opened)
                 C_Timer.After(0.2, function()
                     local remaining = GetRepairAllCost()
                     local paid = moneyBefore - GetMoney() >= cost and remaining == 0
-                    Report(sold, proceeds, paid and cost or 0)
+                    Report(sold, proceeds, paid and cost or 0, repairAvailable)
                 end)
                 return
             end
         end
-        Report(sold, proceeds, 0)
+        Report(sold, proceeds, 0, repairAvailable)
     end
 
     local SellNext
