@@ -5,13 +5,25 @@ local function VisitIsOpen(opened)
     return visit == opened and MerchantFrame and MerchantFrame:IsShown()
 end
 
+local function FormatMoney(amount)
+    local gold = math.floor(amount / 10000)
+    local silver = math.floor(amount / 100) % 100
+    local copper = amount % 100
+    if gold > 0 then
+        return string.format("%dg %ds %dc", gold, silver, copper)
+    elseif silver > 0 then
+        return string.format("%ds %dc", silver, copper)
+    end
+    return string.format("%dc", copper)
+end
+
 local function Report(sold, proceeds, repairs)
     if sold == 0 and repairs == 0 then return end
     local profit = proceeds - repairs
     print("|cff33ff99Simple Vendor Forever:|r Sold " .. sold .. " items for " ..
-        GetCoinTextureString(proceeds) .. ", repaired gear cost " ..
-        GetCoinTextureString(repairs) .. ", profit " .. (profit < 0 and "-" or "+") ..
-        GetCoinTextureString(math.abs(profit)) .. ".")
+        FormatMoney(proceeds) .. ", repaired gear cost " ..
+        FormatMoney(repairs) .. ", profit " .. (profit < 0 and "-" or "+") ..
+        FormatMoney(math.abs(profit)) .. ".")
 end
 
 local function SellJunk(opened)
