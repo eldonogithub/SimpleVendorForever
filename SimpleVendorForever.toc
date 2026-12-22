@@ -3,6 +3,6 @@
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 ## Title: Simple Vendor Forever
 ## Notes: Sells grey items and repairs gear at vendors.
-## Version: 1.0.4
+## Version: 1.0.5
 
 SimpleVendorForever.lua

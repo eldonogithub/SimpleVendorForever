@@ -1,6 +1,8 @@
 local vendor = CreateFrame("Frame")
 local session
 local advancing = false
+local merchantAvailable = false
+local hookedMerchant
 
 local function MerchantIsOpen()
     return MerchantFrame and MerchantFrame:IsShown()
@@ -85,6 +87,7 @@ local function Advance()
 
         local nextItem
         local locked = false
+        local awaitingItemInfo = false
         for bag = 0, NUM_BAG_SLOTS or 4 do
             for slot = 1, C_Container.GetContainerNumSlots(bag) do
                 local item = C_Container.GetContainerItemInfo(bag, slot)
@@ -98,6 +101,8 @@ local function Advance()
                             nextItem = {kind = "sale", bag = bag, slot = slot,
                                 itemID = item.itemID, count = item.stackCount,
                                 value = price * item.stackCount}
+                        elseif not price then
+                            awaitingItemInfo = true
                         end
                     end
                 end
@@ -108,8 +113,8 @@ local function Advance()
             nextItem.moneyBefore = GetMoney()
             current.pending = nextItem
             C_Container.UseContainerItem(nextItem.bag, nextItem.slot)
-        elseif locked then
-            -- ITEM_LOCK_CHANGED resumes the queue when the item is available.
+        elseif locked or awaitingItemInfo then
+            -- Inventory locks and uncached prices resume on their game events.
             break
         elseif not current.repairAttempted and current.repairAvailable then
             current.repairAttempted = true
@@ -128,7 +133,7 @@ local function Advance()
 end
 
 local function Begin()
-    if session or not MerchantIsOpen() then return end
+    if session or not merchantAvailable or not MerchantIsOpen() then return end
     local remaining = {}
     for bag = 0, NUM_BAG_SLOTS or 4 do
         for slot = 1, C_Container.GetContainerNumSlots(bag) do
@@ -143,18 +148,33 @@ local function Begin()
     Advance()
 end
 
+local function HookMerchant()
+    if MerchantFrame and hookedMerchant ~= MerchantFrame then
+        hookedMerchant = MerchantFrame
+        MerchantFrame:HookScript("OnShow", Begin)
+    end
+end
+
 for _, event in ipairs({"MERCHANT_SHOW", "MERCHANT_CLOSED", "BAG_UPDATE_DELAYED",
-    "PLAYER_MONEY", "ITEM_LOCK_CHANGED", "UPDATE_INVENTORY_DURABILITY", "UI_ERROR_MESSAGE"}) do
+    "PLAYER_MONEY", "ITEM_LOCK_CHANGED", "UPDATE_INVENTORY_DURABILITY", "UI_ERROR_MESSAGE",
+    "GET_ITEM_INFO_RECEIVED", "ADDON_LOADED"}) do
     vendor:RegisterEvent(event)
 end
 vendor:SetScript("OnEvent", function(_, event, _, message)
     if event == "MERCHANT_SHOW" then
+        merchantAvailable = true
+        -- MERCHANT_SHOW may reach us before Blizzard's handler shows its frame.
+        -- OnShow starts the transaction once the merchant UI is actually ready.
+        HookMerchant()
         Begin()
     elseif event == "MERCHANT_CLOSED" then
+        merchantAvailable = false
         if session then
             ConfirmPending(session)
             Finish(session.pending and "Merchant closed before the last action was confirmed." or nil)
         end
+    elseif event == "ADDON_LOADED" then
+        HookMerchant()
     elseif event == "UI_ERROR_MESSAGE" then
         if session and session.pending then
             ConfirmPending(session)
@@ -164,3 +184,4 @@ vendor:SetScript("OnEvent", function(_, event, _, message)
         Advance()
     end
 end)
+HookMerchant()
