@@ -1,13 +1,25 @@
 local vendor = CreateFrame("Frame")
+
+-- What we planned to sell at this merchant and what happened so far, or nil
 local session
+
+-- Is Advance already running? Its own actions raise events that call it again.
 local advancing = false
+
 local merchantAvailable = false
 local hookedMerchant
 
+-- Say whether the merchant window is on screen.
 local function MerchantIsOpen()
     return MerchantFrame and MerchantFrame:IsShown()
 end
 
+-- Say whether a bag item is junk that a merchant will buy.
+local function IsJunk(item)
+    return item.quality == 0 and not item.hasNoValue
+end
+
+-- Return how many of an item are in the bags.
 local function BagCount(itemID)
     local count = 0
     for bag = 0, NUM_BAG_SLOTS or 4 do
@@ -22,6 +34,7 @@ local function BagCount(itemID)
     return count
 end
 
+-- Return an amount of copper as text, such as "1g 20s 5c".
 local function FormatMoney(amount)
     local gold = math.floor(amount / 10000)
     local silver = math.floor(amount / 100) % 100
@@ -36,24 +49,38 @@ local function FormatMoney(amount)
     return string.format("%dc", copper)
 end
 
-local function Report(sold, proceeds, repairs, repairAvailable)
-    -- Did nothing happen?
-    if sold == 0 and repairs == 0 then
-        return
-    end
-    -- Was there no repair option?
-    if not repairAvailable then
-        print("|cff33ff99Simple Vendor Forever:|r Sold " .. sold .. " items for " ..
-            FormatMoney(proceeds) .. ".")
-        return
-    end
-    local profit = proceeds - repairs
-    print("|cff33ff99Simple Vendor Forever:|r Sold " .. sold .. " items for " ..
-        FormatMoney(proceeds) .. ", repaired gear cost " ..
-        FormatMoney(repairs) .. ", profit " .. (profit < 0 and "-" or "+") ..
-        FormatMoney(math.abs(profit)) .. ".")
+-- Print a chat message with the addon's name in front.
+local function Say(text)
+    print("|cff33ff99Simple Vendor Forever:|r " .. text)
 end
 
+-- Tell the player what was sold and repaired. Says nothing when nothing happened.
+local function Report(sold, proceeds, repairs, repairAvailable)
+    local didSomething = sold ~= 0 or repairs ~= 0
+    -- Did nothing happen?
+    if not didSomething then
+        return
+    end
+
+    local saleText = "Sold " .. sold .. " items for " .. FormatMoney(proceeds)
+    -- Was there no repair option?
+    if not repairAvailable then
+        Say(saleText .. ".")
+        return
+    end
+
+    local profit = proceeds - repairs
+    local sign = "+"
+    -- Did the repair cost more than the sale brought in?
+    if profit < 0 then
+        sign = "-"
+    end
+    Say(saleText
+        .. ", repaired gear cost " .. FormatMoney(repairs)
+        .. ", profit " .. sign .. FormatMoney(math.abs(profit)) .. ".")
+end
+
+-- End the session and report it. The reason says why it was cut short, if it was.
 local function Finish(reason)
     local current = session
     session = nil
@@ -61,13 +88,15 @@ local function Finish(reason)
     if not current then
         return
     end
+
     Report(current.sold, current.proceeds, current.repairs, current.repairAvailable)
     -- Was the session cut short?
     if reason then
-        print("|cff33ff99Simple Vendor Forever:|r " .. reason)
+        Say(reason)
     end
 end
 
+-- Say whether the last action has gone through, and count it when it has.
 -- Only acknowledge an operation after its inventory/durability AND payment
 -- changes are visible. Either update may arrive first; events recheck status.
 local function ConfirmPending(current)
@@ -76,12 +105,17 @@ local function ConfirmPending(current)
     if not pending then
         return true
     end
+
     -- Is it a sale?
     if pending.kind == "sale" then
         local removed = pending.beforeCount - BagCount(pending.itemID)
         local received = GetMoney() - pending.moneyBefore
-        -- Has the sale not gone through yet?
-        if removed < pending.count or received < pending.value then
+        -- Are the items still in the bags?
+        if removed < pending.count then
+            return false
+        end
+        -- Has the money not arrived yet?
+        if received < pending.value then
             return false
         end
         current.sold = current.sold + pending.count
@@ -93,8 +127,12 @@ local function ConfirmPending(current)
             return false
         end
         local remaining = GetRepairAllCost()
-        -- Has the repair not gone through yet?
-        if remaining ~= 0 or pending.moneyBefore - GetMoney() < pending.value then
+        -- Is there still something to repair?
+        if remaining ~= 0 then
+            return false
+        end
+        -- Has the repair not been paid yet?
+        if pending.moneyBefore - GetMoney() < pending.value then
             return false
         end
         current.repairs = pending.value
@@ -103,11 +141,103 @@ local function ConfirmPending(current)
     return true
 end
 
+-- Return the next junk stack to sell, or nil when there is none ready.
+-- The second value says whether some junk can't be sold until the game catches up.
+local function FindNextSale(current)
+    local nextSale
+    local waiting = false
+
+    -- Choose the stack in this slot, if it can be sold now.
+    local function Consider(bag, slot)
+        local item = C_Container.GetContainerItemInfo(bag, slot)
+        -- Is the slot empty?
+        if not item then
+            return
+        end
+        -- Is it something worth keeping?
+        if not IsJunk(item) then
+            return
+        end
+        local planned = current.remaining[item.itemID] or 0
+        -- Did we not plan to sell this many?
+        if planned < item.stackCount then
+            return
+        end
+        -- Is the item locked?
+        if item.isLocked then
+            waiting = true
+            return
+        end
+        -- Have we already chosen a stack?
+        if nextSale then
+            return
+        end
+
+        local price = select(11, C_Item.GetItemInfo(item.itemID))
+        -- Has the price not loaded yet?
+        if not price then
+            waiting = true
+            return
+        end
+        -- Is it worth nothing?
+        if price <= 0 then
+            return
+        end
+        nextSale = {
+            kind = "sale",
+            bag = bag,
+            slot = slot,
+            itemID = item.itemID,
+            count = item.stackCount,
+            value = price * item.stackCount,
+        }
+    end
+
+    for bag = 0, NUM_BAG_SLOTS or 4 do
+        for slot = 1, C_Container.GetContainerNumSlots(bag) do
+            Consider(bag, slot)
+        end
+    end
+    return nextSale, waiting
+end
+
+-- Sell the chosen stack. ConfirmPending counts it once it has gone through.
+local function StartSale(current, sale)
+    sale.beforeCount = BagCount(sale.itemID)
+    sale.moneyBefore = GetMoney()
+    current.pending = sale
+    C_Container.UseContainerItem(sale.bag, sale.slot)
+end
+
+-- Repair everything if we can afford it, and end the session if not.
+local function StartRepair(current)
+    current.repairAttempted = true
+    local cost, canRepair = GetRepairAllCost()
+    -- Can we repair and afford it?
+    if canRepair and cost > 0 and GetMoney() >= cost then
+        current.pending = {
+            kind = "repair",
+            value = cost,
+            moneyBefore = GetMoney(),
+        }
+        RepairAllItems()
+    else
+        Finish()
+    end
+end
+
+-- Take the session as far as it can go: sell each stack, repair, then finish.
+-- Stops while the game is still working on something; the next event resumes it.
 local function Advance()
-    -- Are we already busy, or is there no session?
-    if advancing or not session then
+    -- Are we already busy?
+    if advancing then
         return
     end
+    -- Is there no session?
+    if not session then
+        return
+    end
+
     advancing = true
     local current = session
     while session == current do
@@ -121,55 +251,17 @@ local function Advance()
             break
         end
 
-        local nextItem
-        local locked = false
-        local awaitingItemInfo = false
-        for bag = 0, NUM_BAG_SLOTS or 4 do
-            for slot = 1, C_Container.GetContainerNumSlots(bag) do
-                local item = C_Container.GetContainerItemInfo(bag, slot)
-                -- Is this junk we planned to sell?
-                if item and item.quality == 0 and not item.hasNoValue and
-                    (current.remaining[item.itemID] or 0) >= item.stackCount then
-                    -- Is the item locked?
-                    if item.isLocked then
-                        locked = true
-                    -- Is there nothing chosen to sell yet?
-                    elseif not nextItem then
-                        local price = select(11, C_Item.GetItemInfo(item.itemID))
-                        -- Does the item have a sell price?
-                        if price and price > 0 then
-                            nextItem = {kind = "sale", bag = bag, slot = slot,
-                                itemID = item.itemID, count = item.stackCount,
-                                value = price * item.stackCount}
-                        -- Has the price not loaded yet?
-                        elseif not price then
-                            awaitingItemInfo = true
-                        end
-                    end
-                end
-            end
-        end
+        local nextSale, waiting = FindNextSale(current)
         -- Is there an item to sell?
-        if nextItem then
-            nextItem.beforeCount = BagCount(nextItem.itemID)
-            nextItem.moneyBefore = GetMoney()
-            current.pending = nextItem
-            C_Container.UseContainerItem(nextItem.bag, nextItem.slot)
+        if nextSale then
+            StartSale(current, nextSale)
         -- Are we waiting for the game?
-        elseif locked or awaitingItemInfo then
+        elseif waiting then
             -- Inventory locks and uncached prices resume on their game events.
             break
         -- Is a repair still to be tried?
         elseif not current.repairAttempted and current.repairAvailable then
-            current.repairAttempted = true
-            local cost, canRepair = GetRepairAllCost()
-            -- Can we repair and afford it?
-            if canRepair and cost > 0 and GetMoney() >= cost then
-                current.pending = {kind = "repair", value = cost, moneyBefore = GetMoney()}
-                RepairAllItems()
-            else
-                Finish()
-            end
+            StartRepair(current)
         else
             Finish()
         end
@@ -177,26 +269,47 @@ local function Advance()
     advancing = false
 end
 
-local function Begin()
-    -- Is a session running, or no merchant open?
-    if session or not merchantAvailable or not MerchantIsOpen() then
-        return
-    end
-    local remaining = {}
+-- Return how many of each junk item are in the bags, by item ID.
+local function CountJunk()
+    local counts = {}
     for bag = 0, NUM_BAG_SLOTS or 4 do
         for slot = 1, C_Container.GetContainerNumSlots(bag) do
             local item = C_Container.GetContainerItemInfo(bag, slot)
             -- Is this junk we can sell?
-            if item and item.quality == 0 and not item.hasNoValue then
-                remaining[item.itemID] = (remaining[item.itemID] or 0) + item.stackCount
+            if item and IsJunk(item) then
+                counts[item.itemID] = (counts[item.itemID] or 0) + item.stackCount
             end
         end
     end
-    session = {remaining = remaining, repairAvailable = CanMerchantRepair(),
-        sold = 0, proceeds = 0, repairs = 0}
+    return counts
+end
+
+-- Start selling and repairing, once the merchant is ready.
+local function Begin()
+    -- Is a session already running?
+    if session then
+        return
+    end
+    -- Is there no merchant?
+    if not merchantAvailable then
+        return
+    end
+    -- Is the merchant window not on screen yet?
+    if not MerchantIsOpen() then
+        return
+    end
+
+    session = {
+        remaining = CountJunk(),
+        repairAvailable = CanMerchantRepair(),
+        sold = 0,
+        proceeds = 0,
+        repairs = 0,
+    }
     Advance()
 end
 
+-- Start whenever the merchant window appears. Does nothing when already hooked.
 local function HookMerchant()
     -- Is this merchant window not watched yet?
     if MerchantFrame and hookedMerchant ~= MerchantFrame then
@@ -205,11 +318,21 @@ local function HookMerchant()
     end
 end
 
-for _, event in ipairs({"MERCHANT_SHOW", "MERCHANT_CLOSED", "BAG_UPDATE_DELAYED",
-    "PLAYER_MONEY", "ITEM_LOCK_CHANGED", "UPDATE_INVENTORY_DURABILITY", "UI_ERROR_MESSAGE",
-    "GET_ITEM_INFO_RECEIVED", "ADDON_LOADED"}) do
+local events = {
+    "MERCHANT_SHOW",
+    "MERCHANT_CLOSED",
+    "BAG_UPDATE_DELAYED",
+    "PLAYER_MONEY",
+    "ITEM_LOCK_CHANGED",
+    "UPDATE_INVENTORY_DURABILITY",
+    "UI_ERROR_MESSAGE",
+    "GET_ITEM_INFO_RECEIVED",
+    "ADDON_LOADED",
+}
+for _, event in ipairs(events) do
     vendor:RegisterEvent(event)
 end
+
 vendor:SetScript("OnEvent", function(_, event, _, message)
     -- Did a merchant open?
     if event == "MERCHANT_SHOW" then
@@ -224,7 +347,12 @@ vendor:SetScript("OnEvent", function(_, event, _, message)
         -- Is a session running?
         if session then
             ConfirmPending(session)
-            Finish(session.pending and "Merchant closed before the last action was confirmed." or nil)
+            local reason
+            -- Did the last action never go through?
+            if session.pending then
+                reason = "Merchant closed before the last action was confirmed."
+            end
+            Finish(reason)
         end
     -- Did an addon load?
     elseif event == "ADDON_LOADED" then
@@ -240,4 +368,5 @@ vendor:SetScript("OnEvent", function(_, event, _, message)
         Advance()
     end
 end)
+
 HookMerchant()
