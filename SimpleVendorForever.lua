@@ -13,7 +13,10 @@ local function BagCount(itemID)
     for bag = 0, NUM_BAG_SLOTS or 4 do
         for slot = 1, C_Container.GetContainerNumSlots(bag) do
             local item = C_Container.GetContainerItemInfo(bag, slot)
-            if item and item.itemID == itemID then count = count + item.stackCount end
+            -- Is this the item we are counting?
+            if item and item.itemID == itemID then
+                count = count + item.stackCount
+            end
         end
     end
     return count
@@ -23,8 +26,10 @@ local function FormatMoney(amount)
     local gold = math.floor(amount / 10000)
     local silver = math.floor(amount / 100) % 100
     local copper = amount % 100
+    -- Is there any gold?
     if gold > 0 then
         return string.format("%dg %ds %dc", gold, silver, copper)
+    -- Is there any silver?
     elseif silver > 0 then
         return string.format("%ds %dc", silver, copper)
     end
@@ -32,7 +37,11 @@ local function FormatMoney(amount)
 end
 
 local function Report(sold, proceeds, repairs, repairAvailable)
-    if sold == 0 and repairs == 0 then return end
+    -- Did nothing happen?
+    if sold == 0 and repairs == 0 then
+        return
+    end
+    -- Was there no repair option?
     if not repairAvailable then
         print("|cff33ff99Simple Vendor Forever:|r Sold " .. sold .. " items for " ..
             FormatMoney(proceeds) .. ".")
@@ -48,8 +57,12 @@ end
 local function Finish(reason)
     local current = session
     session = nil
-    if not current then return end
+    -- Is no session running?
+    if not current then
+        return
+    end
     Report(current.sold, current.proceeds, current.repairs, current.repairAvailable)
+    -- Was the session cut short?
     if reason then
         print("|cff33ff99Simple Vendor Forever:|r " .. reason)
     end
@@ -59,18 +72,31 @@ end
 -- changes are visible. Either update may arrive first; events recheck status.
 local function ConfirmPending(current)
     local pending = current.pending
-    if not pending then return true end
+    -- Is nothing waiting to be confirmed?
+    if not pending then
+        return true
+    end
+    -- Is it a sale?
     if pending.kind == "sale" then
         local removed = pending.beforeCount - BagCount(pending.itemID)
         local received = GetMoney() - pending.moneyBefore
-        if removed < pending.count or received < pending.value then return false end
+        -- Has the sale not gone through yet?
+        if removed < pending.count or received < pending.value then
+            return false
+        end
         current.sold = current.sold + pending.count
         current.proceeds = current.proceeds + pending.value
         current.remaining[pending.itemID] = current.remaining[pending.itemID] - pending.count
     else
-        if not MerchantIsOpen() then return false end
+        -- Has the merchant closed?
+        if not MerchantIsOpen() then
+            return false
+        end
         local remaining = GetRepairAllCost()
-        if remaining ~= 0 or pending.moneyBefore - GetMoney() < pending.value then return false end
+        -- Has the repair not gone through yet?
+        if remaining ~= 0 or pending.moneyBefore - GetMoney() < pending.value then
+            return false
+        end
         current.repairs = pending.value
     end
     current.pending = nil
@@ -78,12 +104,22 @@ local function ConfirmPending(current)
 end
 
 local function Advance()
-    if advancing or not session then return end
+    -- Are we already busy, or is there no session?
+    if advancing or not session then
+        return
+    end
     advancing = true
     local current = session
     while session == current do
-        if not ConfirmPending(current) then break end
-        if not MerchantIsOpen() then Finish(); break end
+        -- Is the last transaction still unconfirmed?
+        if not ConfirmPending(current) then
+            break
+        end
+        -- Has the merchant closed?
+        if not MerchantIsOpen() then
+            Finish()
+            break
+        end
 
         local nextItem
         local locked = false
@@ -91,16 +127,21 @@ local function Advance()
         for bag = 0, NUM_BAG_SLOTS or 4 do
             for slot = 1, C_Container.GetContainerNumSlots(bag) do
                 local item = C_Container.GetContainerItemInfo(bag, slot)
+                -- Is this junk we planned to sell?
                 if item and item.quality == 0 and not item.hasNoValue and
                     (current.remaining[item.itemID] or 0) >= item.stackCount then
+                    -- Is the item locked?
                     if item.isLocked then
                         locked = true
+                    -- Is there nothing chosen to sell yet?
                     elseif not nextItem then
                         local price = select(11, C_Item.GetItemInfo(item.itemID))
+                        -- Does the item have a sell price?
                         if price and price > 0 then
                             nextItem = {kind = "sale", bag = bag, slot = slot,
                                 itemID = item.itemID, count = item.stackCount,
                                 value = price * item.stackCount}
+                        -- Has the price not loaded yet?
                         elseif not price then
                             awaitingItemInfo = true
                         end
@@ -108,17 +149,21 @@ local function Advance()
                 end
             end
         end
+        -- Is there an item to sell?
         if nextItem then
             nextItem.beforeCount = BagCount(nextItem.itemID)
             nextItem.moneyBefore = GetMoney()
             current.pending = nextItem
             C_Container.UseContainerItem(nextItem.bag, nextItem.slot)
+        -- Are we waiting for the game?
         elseif locked or awaitingItemInfo then
             -- Inventory locks and uncached prices resume on their game events.
             break
+        -- Is a repair still to be tried?
         elseif not current.repairAttempted and current.repairAvailable then
             current.repairAttempted = true
             local cost, canRepair = GetRepairAllCost()
+            -- Can we repair and afford it?
             if canRepair and cost > 0 and GetMoney() >= cost then
                 current.pending = {kind = "repair", value = cost, moneyBefore = GetMoney()}
                 RepairAllItems()
@@ -133,11 +178,15 @@ local function Advance()
 end
 
 local function Begin()
-    if session or not merchantAvailable or not MerchantIsOpen() then return end
+    -- Is a session running, or no merchant open?
+    if session or not merchantAvailable or not MerchantIsOpen() then
+        return
+    end
     local remaining = {}
     for bag = 0, NUM_BAG_SLOTS or 4 do
         for slot = 1, C_Container.GetContainerNumSlots(bag) do
             local item = C_Container.GetContainerItemInfo(bag, slot)
+            -- Is this junk we can sell?
             if item and item.quality == 0 and not item.hasNoValue then
                 remaining[item.itemID] = (remaining[item.itemID] or 0) + item.stackCount
             end
@@ -149,6 +198,7 @@ local function Begin()
 end
 
 local function HookMerchant()
+    -- Is this merchant window not watched yet?
     if MerchantFrame and hookedMerchant ~= MerchantFrame then
         hookedMerchant = MerchantFrame
         MerchantFrame:HookScript("OnShow", Begin)
@@ -161,21 +211,27 @@ for _, event in ipairs({"MERCHANT_SHOW", "MERCHANT_CLOSED", "BAG_UPDATE_DELAYED"
     vendor:RegisterEvent(event)
 end
 vendor:SetScript("OnEvent", function(_, event, _, message)
+    -- Did a merchant open?
     if event == "MERCHANT_SHOW" then
         merchantAvailable = true
         -- MERCHANT_SHOW may reach us before Blizzard's handler shows its frame.
         -- OnShow starts the transaction once the merchant UI is actually ready.
         HookMerchant()
         Begin()
+    -- Did the merchant close?
     elseif event == "MERCHANT_CLOSED" then
         merchantAvailable = false
+        -- Is a session running?
         if session then
             ConfirmPending(session)
             Finish(session.pending and "Merchant closed before the last action was confirmed." or nil)
         end
+    -- Did an addon load?
     elseif event == "ADDON_LOADED" then
         HookMerchant()
+    -- Did the game show an error?
     elseif event == "UI_ERROR_MESSAGE" then
+        -- Is a transaction waiting to be confirmed?
         if session and session.pending then
             ConfirmPending(session)
             Finish("Stopped after a game error: " .. (message or "action failed") .. ".")
